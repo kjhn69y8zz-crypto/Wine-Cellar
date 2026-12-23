@@ -1288,9 +1288,47 @@ function exportCSV(){
     return [w.name,w.type,w.grape,w.country,w.region,w.appellation,w.vintage,w.locations['Cellar']||0,w.locations['Chiller']||0,w.locations['Kitchen']||0,totalQty(w),w.window,w.optimal,s.l,w.note||''].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',');
   });
   const csv = [hd.join(','),...rows].join('\n');
-  const a = document.createElement('a');
-  a.href = 'data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
-  a.download = 'wine_cellar.csv'; a.click();
+  deliverFile('wine_cellar.csv','text/csv',csv);
+}
+
+function deliverFile(filename, mime, text){
+  return new Promise(async (resolve)=>{
+    const file = new File([text], filename, {type:mime});
+    const canShare = !!(navigator.canShare && navigator.canShare({files:[file]}));
+    if(canShare){
+      try{ await navigator.share({files:[file], title:filename}); return resolve('shared'); }
+      catch(e){ if(e && e.name==='AbortError') return resolve('cancelled'); }
+    }
+    showFileModal(filename, mime, text, file, canShare);
+    resolve('modal');
+  });
+}
+function showFileModal(filename, mime, text, file, canShare){
+  const old = document.getElementById('file-modal'); if(old) old.remove();
+  const m = document.createElement('div'); m.id='file-modal';
+  m.style.cssText='position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:16px';
+  const box = document.createElement('div');
+  box.style.cssText='background:#1a1a1f;color:#eee;border-radius:14px;padding:16px;width:100%;max-width:420px;max-height:85vh;display:flex;flex-direction:column;gap:10px;font-family:inherit';
+  const btn = 'padding:12px;border-radius:10px;border:1px solid #555;background:#2a2a32;color:#fff;font-size:15px';
+  box.innerHTML = '<div style="font-size:16px;font-weight:600">'+filename+'</div><div style="font-size:13px;opacity:.7">Tap Save / Share to send it to Files, Mail or Notes. If that does not work, use Copy and paste it into a note.</div><textarea readonly style="flex:1;min-height:120px;background:#0e0e12;color:#ccc;border:1px solid #444;border-radius:8px;font-size:11px;padding:8px"></textarea><div class="fm-btns" style="display:flex;flex-direction:column;gap:8px"></div><div class="fm-msg" style="font-size:13px;min-height:16px"></div>';
+  const ta = box.querySelector('textarea'); ta.value = text.length>200000 ? '(File is large — use Save / Share or Copy)' : text;
+  const bx = box.querySelector('.fm-btns'), msg = box.querySelector('.fm-msg');
+  const mk = (label, fn)=>{ const b=document.createElement('button'); b.textContent=label; b.style.cssText=btn; b.onclick=fn; bx.appendChild(b); };
+  mk('Save / Share', async ()=>{
+    try{
+      if(canShare){ await navigator.share({files:[file], title:filename}); msg.textContent='Done.'; return; }
+      if(navigator.share){ await navigator.share({title:filename, text:text}); msg.textContent='Done.'; return; }
+    }catch(e){ if(e && e.name==='AbortError') return; }
+    const url = URL.createObjectURL(new Blob([text],{type:mime}));
+    const a = document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove();
+    msg.textContent='If nothing happened, use Copy instead.';
+  });
+  mk('Copy to clipboard', async ()=>{
+    try{ await navigator.clipboard.writeText(text); msg.textContent='Copied ✓ — paste it into Notes or Mail.'; }
+    catch(e){ ta.value=text; ta.removeAttribute('readonly'); ta.focus(); ta.select(); try{document.execCommand('copy'); msg.textContent='Copied ✓';}catch(_){ msg.textContent='Press and hold in the box, Select All, Copy.'; } }
+  });
+  mk('Close', ()=>m.remove());
+  m.appendChild(box); document.body.appendChild(m);
 }
 
 async function exportFullBackup(){
@@ -1312,14 +1350,9 @@ async function exportFullBackup(){
       photosById,
       coverPhoto: coverPhoto || null,
     };
-    const blob = new Blob([JSON.stringify(backup)], {type:'application/json'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'wine_cellar_backup_' + new Date().toISOString().slice(0,10) + '.json';
-    a.click();
-    setTimeout(()=>URL.revokeObjectURL(url), 5000);
-    if(statusEl){ statusEl.style.color='var(--green-t)'; statusEl.textContent = 'Backup downloaded — ' + wines.length + ' wines, ' + journal.length + ' journal entries.'; }
+    const fname = 'wine_cellar_backup_' + new Date().toISOString().slice(0,10) + '.json';
+    await deliverFile(fname,'application/json',JSON.stringify(backup));
+    if(statusEl){ statusEl.style.color='var(--green-t)'; statusEl.textContent = 'Backup ready — ' + wines.length + ' wines, ' + journal.length + ' journal entries.'; }
   }catch(e){
     if(statusEl){ statusEl.style.color='var(--red-t)'; statusEl.textContent = 'Could not create backup: ' + e.message; }
   }
