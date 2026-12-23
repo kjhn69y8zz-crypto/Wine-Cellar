@@ -153,6 +153,15 @@ body { background:var(--bg); color:var(--text); font-family:-apple-system,BlinkM
 .qty-btn { width:32px; height:32px; border-radius:50%; background:var(--bg4); border:1px solid #3a2a15; color:var(--text); font-size:1.1rem; cursor:pointer; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
 .qty-btn:active { background:#22303c; }
 .qty-num { min-width:24px; text-align:center; font-size:1rem; color:var(--gold3); font-weight:600; }
+.shelf-summary {font-size:.77rem; color:var(--text2); margin-top:5px; font-weight:600}
+.shelf-help {font-size:.78rem; color:var(--text2); line-height:1.5; margin:0 0 8px}
+.shelf-group {padding:10px 0; border-bottom:1px solid var(--bg4)}
+.shelf-group:last-child {border-bottom:0}
+.shelf-heading {font-size:.82rem; font-weight:600; margin-bottom:6px}
+.shelf-row {display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:6px}
+.shelf-row select {flex:1; min-width:0}
+.shelf-row .qty-btn:disabled {opacity:.35; cursor:default}
+.shelf-add {padding:10px 12px; font:inherit; font-size:.8rem; border-radius:8px; border:1px solid var(--bg4); background:transparent; color:var(--text)}
 .loc-total { font-size:.72rem; color:var(--text3); text-align:center; padding:8px; font-style:italic; }
 .btn-primary { width:100%; padding:15px; background:linear-gradient(135deg, rgba(91,124,153,.35), rgba(52,73,94,.35)); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); border:1px solid rgba(140,165,185,.30); color:#fff; border-radius:var(--radius); font-size:1rem; cursor:pointer; font-family:inherit; letter-spacing:.05em; margin-top:4px; }
 .btn-primary:active { opacity:.85; }
@@ -643,6 +652,11 @@ body{ background:transparent !important; }
       </div>
     </div>
     <div class="form-field">
+      <label class="form-label">Shelf locations</label>
+      <div class="shelf-help">Assign bottles to shelves without changing your inventory total. L = left cellar, R = right cellar, C = chiller. Numbered top to bottom.</div>
+      <div id="shelf-editor"></div>
+    </div>
+    <div class="form-field">
       <label class="form-label">Photos</label>
       <div class="photo-grid" id="form-photos"></div>
       <input type="file" id="form-photo-input" accept="image/*" capture="environment" multiple style="display:none" onchange="addFormPhoto(event)">
@@ -741,6 +755,38 @@ body{ background:transparent !important; }
 <script>
 // ── DATA ─────────────────────────────────────────────────────────────
 const LOCS = ['Cellar','Chiller','Kitchen'];
+const SHELVES = [...['L','R'].flatMap(side=>Array.from({length:14},(_,i)=>side+String(i+1).padStart(2,'0'))), ...Array.from({length:5},(_,i)=>'C'+(i+2))];
+function shelfArea(code){ return SHELVES.includes(code) ? (code.startsWith('C')?'Chiller':'Cellar') : null; }
+function shelfAssigned(map, area){ return Object.entries(map||{}).reduce((sum,[code,n])=>sum+(shelfArea(code)===area?Number(n)||0:0),0); }
+function normalizeShelves(w){
+  const result={};
+  for(const code of SHELVES){
+    const area=shelfArea(code), qty=Math.max(0,Math.floor(Number(w.locations?.[area])||0));
+    const n=Math.min(Math.max(0,Math.floor(Number(w.shelfLocations?.[code])||0)),qty-shelfAssigned(result,area));
+    if(n>0) result[code]=n;
+  }
+  return result;
+}
+function shelfSummary(w){ return SHELVES.filter(code=>w.shelfLocations?.[code]>0).map(code=>code+' ×'+w.shelfLocations[code]).join(', '); }
+function shelfRemovalOptions(w){
+  const map=normalizeShelves(w), options=[];
+  for(const area of LOCS){
+    for(const code of SHELVES.filter(c=>shelfArea(c)===area && map[c]>0)) options.push([code,code+' ('+map[code]+')']);
+    const rem=(Number(w.locations[area])||0)-shelfAssigned(map,area);
+    if(rem>0) options.push([area,area+(area==='Kitchen'?'':' — unassigned')+' ('+rem+')']);
+  }
+  return options;
+}
+function consumeFrom(w,loc){
+  const area=shelfArea(loc)||loc;
+  if(!LOCS.includes(area) || !(w.locations[area]>0)) return false;
+  const map=normalizeShelves(w);
+  if(shelfArea(loc)){
+    if(!map[loc]) return false;
+    if(--map[loc]===0) delete map[loc];
+  } else if(w.locations[area]<=shelfAssigned(map,area)) return false;
+  w.locations[area]--; w.shelfLocations=map; return true;
+}
 const LOC_META = {
   'Cellar':  {emoji:'🍷', cls:'loc-cellar',  cvar:'--cellar-t'},
   'Chiller': {emoji:'❄',  cls:'loc-chiller', cvar:'--chiller-t'},
@@ -857,6 +903,7 @@ function load(){
 function migrateWine(w){
   w.locations = w.locations || {};
   ['Cellar','Chiller','Kitchen'].forEach(l=>{ if(w.locations[l]==null) w.locations[l]=0; });
+  if(w.shelfLocations) w.shelfLocations = normalizeShelves(w);
   w.type = w.type || 'Red';
   w.country = w.country || '';
   w.region = w.region || '';
@@ -917,7 +964,7 @@ function renderStats(){
   document.getElementById('settings-total').textContent = `${total} bottles`;
 }
 
-let filters = {type:'',country:'',region:'',grape:'',Location:''};
+let filters = {type:'',country:'',region:'',grape:'',Location:'',Shelf:''};
 let sortBy = 'window';
 
 function filteredWines(){
@@ -928,6 +975,7 @@ function filteredWines(){
     .filter(w=>!filters.region   || w.region===filters.region)
     .filter(w=>!filters.grape    || w.grape===filters.grape)
     .filter(w=>!filters.Location || (w.locations[filters.Location]||0)>0)
+    .filter(w=>!filters.Shelf || (w.shelfLocations?.[filters.Shelf]||0)>0)
     .filter(w=>!q ||
       w.name.toLowerCase().includes(q) ||
       (w.appellation||'').toLowerCase().includes(q) ||
@@ -935,7 +983,7 @@ function filteredWines(){
       (w.country||'').toLowerCase().includes(q) ||
       (w.grape||'').toLowerCase().includes(q) ||
       (w.type||'').toLowerCase().includes(q) ||
-      String(w.vintage).includes(q));
+      String(w.vintage).includes(q) || shelfSummary(w).toLowerCase().includes(q));
 }
 
 function _esc(s){ return String(s).replace(/"/g,'&quot;'); }
@@ -953,18 +1001,19 @@ function renderFilterDropdowns(){
   html+=selectHTML('region','All regions',facetValues('region'),filters.region);
   html+=selectHTML('country','All countries',facetValues('country'),filters.country);
   html+=selectHTML('Location','All locations',LOCS.slice(),filters.Location);
+  html+=selectHTML('Shelf','All shelves',SHELVES,filters.Shelf);
   html+=`<select class="menu-select" onchange="onSort(this.value)">`+
     `<option value="window"${sortBy==='window'?' selected':''}>Sort: Drink window</option>`+
     `<option value="name"${sortBy==='name'?' selected':''}>Sort: Name A\u2013Z</option>`+
     `<option value="vintage"${sortBy==='vintage'?' selected':''}>Sort: Vintage</option>`+
     `</select>`;
-  if(filters.type||filters.country||filters.region||filters.grape||filters.Location)
+  if(filters.type||filters.country||filters.region||filters.grape||filters.Location||filters.Shelf)
     html+=`<button class="clear-chip" onclick="clearFilters()">Clear \u2715</button>`;
   box.innerHTML=html;
 }
 function onFilter(key,val){ filters[key]=val; renderList(); }
 function onSort(val){ sortBy=val; renderList(); }
-function clearFilters(){ filters={type:'',country:'',region:'',grape:'',Location:''}; renderList(); }
+function clearFilters(){ filters={type:'',country:'',region:'',grape:'',Location:'',Shelf:''}; renderList(); }
 
 function wineCard(w){
   const s = status(w.optimal);
@@ -989,6 +1038,7 @@ function wineCard(w){
       <div class="wine-meta">
         <span class="vintage-badge">${w.vintage}</span>${vqChip}
         <div class="loc-badges">${locs}</div>
+        ${shelfSummary(w)?`<div class="shelf-summary">Shelf: ${shelfSummary(w)}</div>`:''}
       </div>
     </div>
     <div class="wine-card-right">
@@ -1135,18 +1185,49 @@ function manualWithPhoto(){ closeSheet('scan'); openAddManual({}); }
 
 // ── FORM ────────────────────────────────────────────────────────────
 let formQtys = [0,0,0];
+let formShelves = {};
+function renderShelfEditor(){
+  const el=document.getElementById('shelf-editor');
+  el.innerHTML=['Cellar','Chiller'].map((area,i)=>{
+    const qty=formQtys[i], assigned=shelfAssigned(formShelves,area), rem=qty-assigned;
+    if(!qty) return '';
+    const codes=SHELVES.filter(c=>shelfArea(c)===area);
+    const rows=codes.filter(c=>formShelves[c]>0).map(c=>`<div class="shelf-row"><strong>${c}</strong><div class="loc-qty-controls"><button type="button" class="qty-btn" aria-label="Unassign bottle from ${c}" onclick="adjShelf('${c}',-1)">−</button><span class="qty-num">${formShelves[c]}</span><button type="button" class="qty-btn" aria-label="Assign bottle to ${c}" ${rem<=0?'disabled':''} onclick="adjShelf('${c}',1)">＋</button></div></div>`).join('');
+    const available=codes.filter(c=>!formShelves[c]);
+    const chooser=rem>0&&available.length?`<div class="shelf-row"><select class="form-select" id="shelf-choice-${i}" aria-label="Choose ${area} shelf"><option value="">Choose shelf…</option>${available.map(c=>`<option value="${c}">${c}</option>`).join('')}</select><button type="button" class="shelf-add" onclick="addShelf(${i})">Assign 1</button></div>`:'';
+    return `<div class="shelf-group"><div class="shelf-heading">${area} · ${assigned}/${qty} assigned${rem?' · '+rem+' unassigned':''}</div>${rows}${chooser}</div>`;
+  }).join('')||'<div class="shelf-help">Add Cellar or Chiller bottles above to assign a shelf.</div>';
+}
+function adjShelf(code,delta){
+  const area=shelfArea(code), i=LOCS.indexOf(area);
+  if(i<0) return;
+  if(delta>0 && shelfAssigned(formShelves,area)>=formQtys[i]) return;
+  const n=Math.max(0,(formShelves[code]||0)+delta);
+  if(n) formShelves[code]=n; else delete formShelves[code];
+  renderShelfEditor();
+}
+function addShelf(i){
+  const code=document.getElementById('shelf-choice-'+i)?.value;
+  if(code) adjShelf(code,1);
+}
 function adjQty(i, d){
-  formQtys[i] = Math.max(0, formQtys[i]+d);
+  const next=Math.max(0,formQtys[i]+d);
+  if(next<shelfAssigned(formShelves,LOCS[i])){
+    alert('Unassign a bottle from its shelf below first, then reduce the location quantity.');
+    return;
+  }
+  formQtys[i] = next;
   document.getElementById('q'+i).textContent = formQtys[i];
   const total = formQtys.reduce((s,v)=>s+v,0);
   document.getElementById('loc-total').textContent = total+' bottle'+(total!==1?'s':'')+' total';
+  renderShelfEditor();
 }
 function refreshDatalists(){
   const fill=(id,key)=>{ const dl=document.getElementById(id); if(dl) dl.innerHTML=facetValues(key).map(v=>`<option value="${v.replace(/"/g,'&quot;')}">`).join(''); };
   fill('dl-country','country'); fill('dl-region','region'); fill('dl-grape','grape');
 }
 function openAddManual(prefill=null){
-  editId = null; formQtys = [1,0,0];
+  editId = null; formQtys = [1,0,0]; formShelves={};
   document.getElementById('form-title').textContent = 'Add Wine';
   document.getElementById('f-name').value = prefill?.name || '';
   document.getElementById('f-type').value = TYPES.includes(prefill?.type)?prefill.type:'Red';
@@ -1160,6 +1241,7 @@ function openAddManual(prefill=null){
   document.getElementById('f-note').value = '';
   [0,1,2].forEach(i=>{ document.getElementById('q'+i).textContent=formQtys[i]; });
   document.getElementById('loc-total').textContent = '1 bottle total';
+  renderShelfEditor();
   document.getElementById('btn-delete').style.display = 'none';
   dismissReview(); dismissTasting(); dismissVQ(); dismissValue();
   formVintageQuality = null; formValueEstimate = null;
@@ -1175,7 +1257,7 @@ function openAddManual(prefill=null){
 }
 async function openEdit(id){
   const w = wines.find(x=>x.id===id); if(!w) return;
-  editId = id; formQtys = LOCS.map(l=>w.locations[l]||0);
+  editId = id; formQtys = LOCS.map(l=>w.locations[l]||0); formShelves=normalizeShelves(w);
   document.getElementById('form-title').textContent = 'Edit Wine';
   document.getElementById('f-name').value = w.name;
   document.getElementById('f-type').value = TYPES.includes(w.type)?w.type:'Red';
@@ -1190,6 +1272,7 @@ async function openEdit(id){
   [0,1,2].forEach(i=>{ document.getElementById('q'+i).textContent=formQtys[i]; });
   const total = formQtys.reduce((s,v)=>s+v,0);
   document.getElementById('loc-total').textContent = total+' bottle'+(total!==1?'s':'')+' total';
+  renderShelfEditor();
   document.getElementById('btn-delete').style.display = 'block';
   dismissReview(); dismissTasting(); dismissVQ(); dismissValue();
   formVintageQuality = w.vintageQuality || null;
@@ -1232,7 +1315,7 @@ async function saveWine(){
   const name = document.getElementById('f-name').value.trim();
   if(!name){ alert('Please enter a wine name.'); return; }
   const total = formQtys.reduce((s,v)=>s+v,0);
-  if(!total){ alert('Please add at least 1 bottle in a location.'); return; }
+  if(!total && editId==null){ alert('Please add at least 1 bottle in a location.'); return; }
   const locs = {}; LOCS.forEach((l,i)=>{ locs[l]=formQtys[i]; });
   const id = editId||nextId++;
   const lowRaw = document.getElementById('f-value-low').value;
@@ -1246,6 +1329,7 @@ async function saveWine(){
     valueEstimate = matchesAi ? {...formValueEstimate} : {low, high, confidence:'Manual', note:'Manually entered', source:'', checkedAt:new Date().toISOString().slice(0,10)};
   }
   const w = {
+    ...(editId!=null ? wines.find(x=>x.id===editId) : {}),
     id, name,
     type:document.getElementById('f-type').value,
     grape:document.getElementById('f-grape').value.trim(),
@@ -1254,6 +1338,7 @@ async function saveWine(){
     appellation:document.getElementById('f-appellation').value.trim(),
     vintage:document.getElementById('f-vintage').value.trim()||'NV',
     locations:locs,
+    shelfLocations:{...formShelves},
     window:document.getElementById('f-window').value.trim(),
     optimal:parseInt(document.getElementById('f-optimal').value)||2028,
     note:document.getElementById('f-note').value.trim(),
@@ -1263,14 +1348,14 @@ async function saveWine(){
   if(editId){ wines[wines.findIndex(x=>x.id===editId)]=w; }
   else { wines.push(w); }
   await setPhotos(id, formPhotos);
-  save(); closeForm(); renderList(); renderReadyNow();
+  save(); readyNowPicks=[]; closeForm(); renderList(); renderReadyNow();
 }
 async function deleteWine(){
   const w = wines.find(x=>x.id===editId); if(!w) return;
   if(!confirm(`Delete "${w.name}"?`)) return;
   await deletePhotosFor(editId);
   wines = wines.filter(x=>x.id!==editId);
-  save(); closeForm(); renderList(); renderReadyNow();
+  save(); readyNowPicks=[]; closeForm(); renderList(); renderReadyNow();
 }
 
 // ── SETTINGS ────────────────────────────────────────────────────────
@@ -1282,10 +1367,10 @@ function saveApiKey(){
   lsSet('cellar_api_key', k); showApiStatus('Key saved ✓','ok');
 }
 function exportCSV(){
-  const hd = ['Name','Type','Grape','Country','Region','Appellation','Vintage','Cellar','Chiller','Kitchen','Total','Drink Window','Optimal Year','Status','Notes'];
+  const hd = ['Name','Type','Grape','Country','Region','Appellation','Vintage','Cellar','Chiller','Kitchen','Total','Drink Window','Optimal Year','Status','Notes','Shelf Locations'];
   const rows = wines.map(w=>{
     const s = status(w.optimal);
-    return [w.name,w.type,w.grape,w.country,w.region,w.appellation,w.vintage,w.locations['Cellar']||0,w.locations['Chiller']||0,w.locations['Kitchen']||0,totalQty(w),w.window,w.optimal,s.l,w.note||''].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',');
+    return [w.name,w.type,w.grape,w.country,w.region,w.appellation,w.vintage,w.locations['Cellar']||0,w.locations['Chiller']||0,w.locations['Kitchen']||0,totalQty(w),w.window,w.optimal,s.l,w.note||'',shelfSummary(w)].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',');
   });
   const csv = [hd.join(','),...rows].join('\n');
   deliverFile('wine_cellar.csv','text/csv',csv);
@@ -1754,9 +1839,9 @@ function openJournalSheet(w){
   document.getElementById('j-date').value = new Date().toISOString().slice(0,10);
   document.getElementById('j-notes').value = '';
   renderStars();
-  const availLocs = LOCS.filter(l=>(w.locations[l]||0)>0);
+  const availLocs = shelfRemovalOptions(w);
   const locSel = document.getElementById('j-location');
-  locSel.innerHTML = availLocs.map(l=>`<option value="${l}">${l} (${w.locations[l]})</option>`).join('');
+  locSel.innerHTML = availLocs.map(([value,label])=>`<option value="${value}">${label}</option>`).join('');
   document.getElementById('j-decrement').checked = true;
   document.getElementById('j-decrement-wrap').style.display = availLocs.length ? 'block' : 'none';
   openSheet('journal');
@@ -1777,9 +1862,9 @@ function saveJournalEntry(){
   if(dec && dec.checked){
     const loc = document.getElementById('j-location').value;
     const w = wines.find(x=>x.id===journalWine.id);
-    if(w && loc && (w.locations[loc]||0)>0){ w.locations[loc]--; save(); }
+    if(w && loc && consumeFrom(w,loc)){ entry.shelfLocation=loc; saveJournal(); save(); }
   }
-  closeJournalSheet();
+  closeJournalSheet(); readyNowPicks=[];
   renderList(); renderReadyNow();
 }
 function deleteJournalEntry(id){
